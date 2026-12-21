@@ -138,7 +138,7 @@ def _track_entry(track, number):
     return _element(b"\xAE", b"".join(fields))
 
 
-def _block_group(track_number, chunk, cluster_timecode, previous_pts):
+def _block_group(track, track_number, chunk, cluster_timecode, previous_pts):
     pts = round(chunk.pts / TIMECODE_US)
     relative = pts - cluster_timecode
     if not -32768 <= relative <= 32767:
@@ -151,7 +151,7 @@ def _block_group(track_number, chunk, cluster_timecode, previous_pts):
     fields = [_element(b"\xA1", block)]
     duration = max(1, round(chunk.duration / TIMECODE_US))
     fields.append(_uint_element(b"\x9B", duration))
-    if not chunk.flags & CHUNK_FLAG_KEYFRAME and previous_pts is not None:
+    if track.track_type == TRACK_VIDEO and not chunk.flags & CHUNK_FLAG_KEYFRAME and previous_pts is not None:
         reference = round(previous_pts / TIMECODE_US) - pts
         if reference == 0:
             reference = -1
@@ -193,7 +193,13 @@ def write_matroska(path, media):
             for chunk in chunks:
                 track_number = track_numbers[chunk.track_id]
                 cluster_payload.append(
-                    _block_group(track_number, chunk, cluster_timecode, previous_pts.get(chunk.track_id))
+                    _block_group(
+                        next(track for track in tracks if track.track_id == chunk.track_id),
+                        track_number,
+                        chunk,
+                        cluster_timecode,
+                        previous_pts.get(chunk.track_id),
+                    )
                 )
                 previous_pts[chunk.track_id] = chunk.pts
             output.write(_element(b"\x1F\x43\xB6\x75", b"".join(cluster_payload)))
