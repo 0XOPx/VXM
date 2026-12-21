@@ -1,0 +1,25 @@
+name: Native libraries
+on:
+  push:
+  pull_request:
+jobs:
+  c:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S libraries/c -B build/c
+      - run: cmake --build build/c --config Release
+  cpp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S libraries/cpp -B build/cpp
+      - run: cmake --build build/cpp --config Release
+  csharp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - run: dotnet build libraries/csharp/VXM/VXM.csproj --configuration Release
