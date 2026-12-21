@@ -53,7 +53,7 @@ def _load_av():
     try:
         import av
     except ImportError as exc:
-        raise VXMError("PyAV is required for conversion. Install it with: py -m pip install -e ".[conversion]"") from exc
+        raise VXMError('PyAV is required for conversion. Install it with: py -m pip install -e ".[conversion]"') from exc
     return av
 
 
@@ -225,6 +225,7 @@ def vxm_to_mp4(source, destination):
         with av.open(str(temporary), mode="w", format="mp4") as output:
             output.metadata.update({str(key): str(value) for key, value in media.metadata.get("format_tags", {}).items()})
             track_streams = {}
+            tracks_by_id = {track.track_id: track for track in media.tracks}
             for track in media.tracks:
                 if track.codec_id not in VXM_TO_CODEC:
                     raise VXMError(f"Unsupported VXM codec ID: 0x{track.codec_id:04X}")
