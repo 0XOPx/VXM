@@ -1,4 +1,5 @@
 import argparse
+import io
 import json
 import os
 import shutil
@@ -328,11 +329,8 @@ def _convert_vxm_to_mp4(source, destination):
         raise VXMError("This VXM file contains chapters, attachments, or cover data that the current MP4 exporter cannot represent without loss")
     destination, temporary = _atomic_destination(destination)
     try:
-        with av.open(str(temporary), mode="w", format="mp4") as output_container:
-            output_container.metadata.update(_metadata_text(media.metadata.get("format", {})))
-            output_streams = {}
-            track_frame_rates = media.metadata.get("track_frame_rates", {})
-            track_metadata = media.metadata.get("track_metadata", {})
+        template_buffer = io.BytesIO()
+        with av.open(template_buffer, mode="w", format="mp4") as template_container:
             for track in media.tracks:
                 codec_name = ID_TO_CODEC.get(track.codec_id)
                 if codec_name is None:
@@ -353,10 +351,10 @@ def _convert_vxm_to_mp4(source, destination):
                     saved_rate = track_frame_rates.get(str(track.track_id), [25, 1])
                     rate = Fraction(int(saved_rate[0]), int(saved_rate[1]))
                 try:
-                    output_stream = output_container.add_stream(codec_name, rate=rate)
+                    template_stream = template_container.add_stream(codec_name, rate=rate)
                 except Exception as exc:
-                    raise VXMError(f"The installed FFmpeg build cannot create an MP4 stream for codec '{codec_name}': {exc}") from exc
-                context = output_stream.codec_context
+                    raise VXMError(f"The installed FFmpeg build cannot create an MP4 template for codec '{codec_name}': {exc}") from exc
+                context = template_stream.codec_context
                 if track.width:
                     context.width = track.width
                 if track.height:
@@ -373,15 +371,35 @@ def _convert_vxm_to_mp4(source, destination):
                     context.extradata = track.codec_config
                 elif track.track_type != TRACK_SUBTITLE:
                     raise VXMError(f"VXM track {track.track_id} has no codec configuration")
-                tags = track_metadata.get(str(track.track_id), {})
-                output_stream.metadata.update(_metadata_text(tags))
-                if track.language and track.language != "und":
-                    output_stream.metadata["language"] = track.language
-                if track.name:
-                    output_stream.metadata["title"] = track.name
-                output_stream.time_base = Fraction(1, MICROSECONDS)
-                output_streams[track.track_id] = output_stream
-            output_container.start_encoding()
+                template_stream.time_base = Fraction(1, MICROSECONDS)
+            template_container.start_encoding()
+        template_buffer.seek(0)
+        with av.open(template_buffer, mode="r") as template_input:
+            with av.open(str(temporary), mode="w", format="mp4") as output_container:
+                output_container.metadata.update(_metadata_text(media.metadata.get("format", {})))
+                output_streams = {}
+                template_streams = list(template_input.streams)
+                if len(template_streams) != len(media.tracks):
+                    raise VXMError("The generated MP4 stream templates do not match the VXM track count")
+                for track, template_stream in zip(media.tracks, template_streams):
+                    codec_name = ID_TO_CODEC[track.codec_id]
+                    if template_stream.codec_context.name != codec_name:
+                        raise VXMError(f"MP4 template codec mismatch on VXM track {track.track_id}")
+                    if track.track_type != TRACK_SUBTITLE and not template_stream.codec_context.extradata:
+                        raise VXMError(f"MP4 template lost codec configuration for VXM track {track.track_id}")
+                    try:
+                        output_stream = output_container.add_stream_from_template(template_stream)
+                    except Exception as exc:
+                        raise VXMError(f"Could not clone the MP4 stream template for VXM track {track.track_id}: {exc}") from exc
+                    tags = track_metadata.get(str(track.track_id), {})
+                    output_stream.metadata.update(_metadata_text(tags))
+                    if track.language and track.language != "und":
+                        output_stream.metadata["language"] = track.language
+                    if track.name:
+                        output_stream.metadata["title"] = track.name
+                    output_stream.time_base = Fraction(1, MICROSECONDS)
+                    output_streams[track.track_id] = output_stream
+
             output_stream_indices = {
                 track_id: stream.index
                 for track_id, stream in output_streams.items()
