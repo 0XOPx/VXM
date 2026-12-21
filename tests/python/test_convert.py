@@ -31,6 +31,13 @@ class ConversionTests(unittest.TestCase):
         with self.assertRaises(VXMError):
             _rewrite_nal_lengths(b"\x05abc", 1, 4)
 
+    def test_microsecond_timestamps_are_rescaled_to_stream_time_base(self):
+        from fractions import Fraction
+        from vxm.convert import _from_microseconds
+
+        self.assertEqual(_from_microseconds(66_667, Fraction(1, 15)), 1)
+        self.assertEqual(_from_microseconds(133_333, Fraction(1, 15)), 2)
+
     def test_segments_are_split_at_ten_seconds(self):
         chunks = [
             Chunk(1, CHUNK_VIDEO, 0, 0, 1000, b"a"),
