@@ -11,11 +11,14 @@ dependencies = []
 
 [project.optional-dependencies]
 player = ["pygame>=2.5.0"]
+conversion = ["av>=14.0.0"]
 
 [project.scripts]
 vxm-info = "vxm.cli:info_main"
 vxm-validate = "vxm.cli:validate_main"
 vxm-convert = "vxm.convert:main"
+mp42vxm = "vxm.convert:mp42vxm_main"
+vxm2mp4 = "vxm.convert:vxm2mp4_main"
 vxm-player = "vxm_player.app:main"
 
 [tool.setuptools]
