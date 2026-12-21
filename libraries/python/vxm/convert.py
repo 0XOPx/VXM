@@ -403,36 +403,28 @@ def _convert_vxm_to_mp4(source, destination):
                     saved_rate = track_frame_rates.get(str(track.track_id), [25, 1])
                     rate = Fraction(int(saved_rate[0]), int(saved_rate[1]))
                 try:
-                    if track.codec_id == CODEC_AVC:
-                        template_stream = template_container.add_mux_stream(
-                            codec_name,
-                            rate=rate,
-                            width=track.width,
-                            height=track.height,
-                            time_base=Fraction(1, MICROSECONDS),
-                        )
-                    else:
-                        template_stream = template_container.add_stream(codec_name, rate=rate)
+                    template_stream = template_container.add_stream(codec_name, rate=rate)
                 except Exception as exc:
                     raise VXMError(f"The installed FFmpeg build cannot create an MP4 template for codec '{codec_name}': {exc}") from exc
-                if track.codec_id != CODEC_AVC:
-                    context = template_stream.codec_context
-                    if track.width:
-                        context.width = track.width
-                    if track.height:
-                        context.height = track.height
-                    if track.sample_rate:
-                        context.sample_rate = track.sample_rate
-                    if track.track_type == TRACK_AUDIO and track.channels:
-                        layouts = {1: "mono", 2: "stereo", 3: "2.1", 4: "4.0", 5: "5.0", 6: "5.1", 7: "6.1", 8: "7.1"}
-                        if track.channels in layouts:
-                            context.layout = layouts[track.channels]
-                    if track.bitrate:
-                        context.bit_rate = track.bitrate
-                    if track.codec_config:
-                        context.extradata = track.codec_config
-                    elif track.track_type != TRACK_SUBTITLE:
-                        raise VXMError(f"VXM track {track.track_id} has no codec configuration")
+                context = template_stream.codec_context
+                if track.width:
+                    context.width = track.width
+                if track.height:
+                    context.height = track.height
+                if track.sample_rate:
+                    context.sample_rate = track.sample_rate
+                if track.track_type == TRACK_AUDIO and track.channels:
+                    layouts = {1: "mono", 2: "stereo", 3: "2.1", 4: "4.0", 5: "5.0", 6: "5.1", 7: "6.1", 8: "7.1"}
+                    if track.channels in layouts:
+                        context.layout = layouts[track.channels]
+                if track.bitrate:
+                    context.bit_rate = track.bitrate
+                if track.codec_config:
+                    context.extradata = track.codec_config
+                elif track.track_type != TRACK_SUBTITLE:
+                    raise VXMError(f"VXM track {track.track_id} has no codec configuration")
+                if track.codec_id == CODEC_AVC:
+                    context._ctxflags |= 1
                 template_stream.time_base = Fraction(1, MICROSECONDS)
                 template_streams_by_track[track.track_id] = template_stream
             template_seed_chunks = {}
@@ -446,11 +438,7 @@ def _convert_vxm_to_mp4(source, destination):
                 chunk = template_seed_chunks[track.track_id]
                 payload = chunk.payload
                 if track.track_type == TRACK_VIDEO:
-                    if track.codec_id == CODEC_AVC:
-                        parameter_sets = _avc_parameter_sets(track.codec_config)
-                        payload = b"".join(b"\x00\x00\x00\x01" + item for item in parameter_sets) + _length_prefixed_to_annexb(payload)
-                    else:
-                        payload = _denormalize_nal_packet(payload, track.codec_id, track.codec_config)
+                    payload = _denormalize_nal_packet(payload, track.codec_id, track.codec_config)
                 template_stream = template_streams_by_track[track.track_id]
                 template_time_base = template_stream.time_base
                 packet = av.Packet(payload)
