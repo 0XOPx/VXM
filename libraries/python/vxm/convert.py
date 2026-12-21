@@ -446,10 +446,11 @@ def _convert_vxm_to_mp4(source, destination):
                 chunk = template_seed_chunks[track.track_id]
                 payload = chunk.payload
                 if track.track_type == TRACK_VIDEO:
-                    payload = _denormalize_nal_packet(payload, track.codec_id, track.codec_config)
                     if track.codec_id == CODEC_AVC:
                         parameter_sets = _avc_parameter_sets(track.codec_config)
-                        payload = b"".join(b"\\x00\\x00\\x00\\x01" + item for item in parameter_sets) + _length_prefixed_to_annexb(payload)
+                        payload = b"".join(b"\x00\x00\x00\x01" + item for item in parameter_sets) + _length_prefixed_to_annexb(payload)
+                    else:
+                        payload = _denormalize_nal_packet(payload, track.codec_id, track.codec_config)
                 template_stream = template_streams_by_track[track.track_id]
                 template_time_base = template_stream.time_base
                 packet = av.Packet(payload)
