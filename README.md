@@ -29,11 +29,29 @@ See `specification/VXM-SPEC.md` for the format definition and implementation sta
 Install the library and player dependencies with:
 
 ```powershell
-py -m pip install -e ".[player]"
+py -m pip install -e ".[player,conversion]"
 ```
 
-FFmpeg and FFprobe must be installed separately and available on `PATH`.
+PyAV supplies the FFmpeg-backed demuxing and muxing layer. Its available codecs depend on the installed PyAV build.
+
+## MP4 conversion
+
+Both conversion directions use encoded packet stream copy. They do not re-encode media.
+
+```powershell
+mp42vxm input.mp4 output.vxm
+vxm2mp4 input.vxm output.mp4
+```
+
+The general command is also available:
+
+```powershell
+vxm-convert input.mp4 output.vxm
+vxm-convert input.vxm output.mp4
+```
+
+The initial converter supports AVC/H.264, HEVC/H.265, VVC/H.266 when the installed FFmpeg build supports it, AAC, Opus, and WebVTT. Unsupported codecs, stream types, attachments, and metadata that cannot be represented are reported as errors instead of being silently discarded. MP4 subtitle support depends on the selected muxer's WebVTT support.
 
 ## Status
 
-The repository is being built in interoperable stages. A feature is considered supported only when its implementation and shared tests are present. MP4 conversion must report unsupported streams or metadata rather than silently dropping them.
+The repository is being built in interoperable stages. A feature is considered supported only when its implementation and shared tests are present.
