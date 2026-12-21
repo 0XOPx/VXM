@@ -98,6 +98,55 @@ def _denormalize_nal_packet(payload, codec_id, configuration):
     return _rewrite_nal_lengths(payload, 4, _nal_length_size(codec_id, configuration))
 
 
+def _avc_parameter_sets(configuration):
+    if len(configuration) < 7 or configuration[0] != 1:
+        raise VXMError("Invalid AVCDecoderConfigurationRecord")
+    position = 6
+    parameter_sets = []
+    sps_count = configuration[5] & 0x1F
+    for _ in range(sps_count):
+        if position + 2 > len(configuration):
+            raise VXMError("Truncated AVC sequence parameter set length")
+        size = int.from_bytes(configuration[position:position + 2], "big")
+        position += 2
+        if not size or position + size > len(configuration):
+            raise VXMError("Invalid AVC sequence parameter set")
+        parameter_sets.append(configuration[position:position + size])
+        position += size
+    if position >= len(configuration):
+        raise VXMError("AVC configuration has no picture parameter set count")
+    pps_count = configuration[position]
+    position += 1
+    for _ in range(pps_count):
+        if position + 2 > len(configuration):
+            raise VXMError("Truncated AVC picture parameter set length")
+        size = int.from_bytes(configuration[position:position + 2], "big")
+        position += 2
+        if not size or position + size > len(configuration):
+            raise VXMError("Invalid AVC picture parameter set")
+        parameter_sets.append(configuration[position:position + size])
+        position += size
+    if not parameter_sets:
+        raise VXMError("AVC configuration contains no sequence or picture parameter sets")
+    return parameter_sets
+
+
+def _length_prefixed_to_annexb(payload):
+    output = bytearray()
+    position = 0
+    while position < len(payload):
+        if len(payload) - position < 4:
+            raise VXMError("Truncated normalized NAL length field")
+        nal_size = int.from_bytes(payload[position:position + 4], "big")
+        position += 4
+        if nal_size == 0 or nal_size > len(payload) - position:
+            raise VXMError("Invalid or truncated normalized NAL unit")
+        output.extend(b"\\x00\\x00\\x00\\x01")
+        output.extend(payload[position:position + nal_size])
+        position += nal_size
+    return bytes(output)
+
+
 def _segment_media(chunks):
     grouped = defaultdict(list)
     for chunk in chunks:
@@ -354,29 +403,38 @@ def _convert_vxm_to_mp4(source, destination):
                     saved_rate = track_frame_rates.get(str(track.track_id), [25, 1])
                     rate = Fraction(int(saved_rate[0]), int(saved_rate[1]))
                 try:
-                    template_stream = template_container.add_stream(codec_name, rate=rate)
+                    if track.codec_id == CODEC_AVC:
+                        template_stream = template_container.add_mux_stream(
+                            codec_name,
+                            rate=rate,
+                            width=track.width,
+                            height=track.height,
+                            time_base=Fraction(1, MICROSECONDS),
+                        )
+                    else:
+                        template_stream = template_container.add_stream(codec_name, rate=rate)
                 except Exception as exc:
                     raise VXMError(f"The installed FFmpeg build cannot create an MP4 template for codec '{codec_name}': {exc}") from exc
-                context = template_stream.codec_context
-                if track.width:
-                    context.width = track.width
-                if track.height:
-                    context.height = track.height
-                if track.sample_rate:
-                    context.sample_rate = track.sample_rate
-                if track.track_type == TRACK_AUDIO and track.channels:
-                    layouts = {1: "mono", 2: "stereo", 3: "2.1", 4: "4.0", 5: "5.0", 6: "5.1", 7: "6.1", 8: "7.1"}
-                    if track.channels in layouts:
-                        context.layout = layouts[track.channels]
-                if track.bitrate:
-                    context.bit_rate = track.bitrate
-                if track.codec_config:
-                    context.extradata = track.codec_config
-                elif track.track_type != TRACK_SUBTITLE:
-                    raise VXMError(f"VXM track {track.track_id} has no codec configuration")
+                if track.codec_id != CODEC_AVC:
+                    context = template_stream.codec_context
+                    if track.width:
+                        context.width = track.width
+                    if track.height:
+                        context.height = track.height
+                    if track.sample_rate:
+                        context.sample_rate = track.sample_rate
+                    if track.track_type == TRACK_AUDIO and track.channels:
+                        layouts = {1: "mono", 2: "stereo", 3: "2.1", 4: "4.0", 5: "5.0", 6: "5.1", 7: "6.1", 8: "7.1"}
+                        if track.channels in layouts:
+                            context.layout = layouts[track.channels]
+                    if track.bitrate:
+                        context.bit_rate = track.bitrate
+                    if track.codec_config:
+                        context.extradata = track.codec_config
+                    elif track.track_type != TRACK_SUBTITLE:
+                        raise VXMError(f"VXM track {track.track_id} has no codec configuration")
                 template_stream.time_base = Fraction(1, MICROSECONDS)
                 template_streams_by_track[track.track_id] = template_stream
-            template_container.start_encoding()
             template_seed_chunks = {}
             for segment in media.segments:
                 for chunk in segment.chunks:
@@ -389,6 +447,9 @@ def _convert_vxm_to_mp4(source, destination):
                 payload = chunk.payload
                 if track.track_type == TRACK_VIDEO:
                     payload = _denormalize_nal_packet(payload, track.codec_id, track.codec_config)
+                    if track.codec_id == CODEC_AVC:
+                        parameter_sets = _avc_parameter_sets(track.codec_config)
+                        payload = b"".join(b"\\x00\\x00\\x00\\x01" + item for item in parameter_sets) + _length_prefixed_to_annexb(payload)
                 template_stream = template_streams_by_track[track.track_id]
                 template_time_base = template_stream.time_base
                 packet = av.Packet(payload)
@@ -413,6 +474,11 @@ def _convert_vxm_to_mp4(source, destination):
                         raise VXMError(f"MP4 template codec mismatch on VXM track {track.track_id}")
                     if track.track_type != TRACK_SUBTITLE and not template_stream.codec_context.extradata:
                         raise VXMError(f"MP4 template lost codec configuration for VXM track {track.track_id}")
+                    if track.codec_id == CODEC_AVC and bytes(template_stream.codec_context.extradata) != track.codec_config:
+                        raise VXMError(
+                            f"MP4 template changed the AVC codec configuration on VXM track {track.track_id}: "
+                            f"expected {len(track.codec_config)} bytes, got {len(template_stream.codec_context.extradata)}"
+                        )
                     try:
                         output_stream = output_container.add_stream_from_template(template_stream)
                     except Exception as exc:
