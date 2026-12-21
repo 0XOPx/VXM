@@ -423,10 +423,16 @@ def _convert_vxm_to_mp4(source, destination):
                     context.extradata = track.codec_config
                 elif track.track_type != TRACK_SUBTITLE:
                     raise VXMError(f"VXM track {track.track_id} has no codec configuration")
-                if track.codec_id == CODEC_AVC:
-                    context._ctxflags |= 1
                 template_stream.time_base = Fraction(1, MICROSECONDS)
                 template_streams_by_track[track.track_id] = template_stream
+            template_container.start_encoding()
+            for track in media.tracks:
+                if track.codec_id == CODEC_AVC:
+                    template_stream = template_streams_by_track[track.track_id]
+                    template_stream.codec_context.extradata = track.codec_config
+                    template_stream._finalize_for_output()
+                    if bytes(template_stream.codec_context.extradata) != track.codec_config:
+                        raise VXMError(f"Could not restore the original AVC codec configuration on VXM track {track.track_id}")
             template_seed_chunks = {}
             for segment in media.segments:
                 for chunk in segment.chunks:
