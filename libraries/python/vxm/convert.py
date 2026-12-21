@@ -27,7 +27,7 @@ from .container import read_vxm, write_vxm
 from .errors import VXMError
 from .model import Chunk, Segment, Track, VXMFile
 
-SEGMENT_DURATION_US = 2_000_000
+SEGMENT_DURATION_US = 10_000_000
 MICROSECONDS = 1_000_000
 MAX_U32 = 0xFFFFFFFF
 
@@ -54,6 +54,63 @@ TYPE_TO_CHUNK = {
     TRACK_AUDIO: CHUNK_AUDIO,
     TRACK_SUBTITLE: CHUNK_SUBTITLE,
 }
+
+def _nal_length_size(codec_id, configuration):
+    if codec_id == CODEC_AVC:
+        offset = 4
+    elif codec_id == CODEC_HEVC:
+        offset = 21
+    elif codec_id == CODEC_VVC:
+        raise VXMError("VVC NAL length-size parsing is not supported yet")
+    else:
+        raise VXMError(f"Codec ID 0x{codec_id:04X} does not use length-prefixed NAL units")
+    if len(configuration) <= offset:
+        raise VXMError("The video codec configuration is too short to contain its NAL length size")
+    return (configuration[offset] & 3) + 1
+
+
+def _rewrite_nal_lengths(payload, source_length_size, destination_length_size):
+    if source_length_size not in (1, 2, 3, 4) or destination_length_size not in (1, 2, 3, 4):
+        raise VXMError("NAL length fields must be between 1 and 4 bytes")
+    output = bytearray()
+    position = 0
+    while position < len(payload):
+        if len(payload) - position < source_length_size:
+            raise VXMError("Truncated NAL length field")
+        nal_size = int.from_bytes(payload[position:position + source_length_size], "big")
+        position += source_length_size
+        if nal_size == 0 or nal_size > len(payload) - position:
+            raise VXMError("Invalid or truncated NAL unit")
+        if nal_size >= 1 << (destination_length_size * 8):
+            raise VXMError("NAL unit is too large for the requested length field")
+        output.extend(nal_size.to_bytes(destination_length_size, "big"))
+        output.extend(payload[position:position + nal_size])
+        position += nal_size
+    return bytes(output)
+
+
+def _normalize_nal_packet(payload, codec_id, configuration):
+    return _rewrite_nal_lengths(payload, _nal_length_size(codec_id, configuration), 4)
+
+
+def _denormalize_nal_packet(payload, codec_id, configuration):
+    return _rewrite_nal_lengths(payload, 4, _nal_length_size(codec_id, configuration))
+
+
+def _segment_media(chunks):
+    grouped = defaultdict(list)
+    for chunk in chunks:
+        grouped[chunk.dts // SEGMENT_DURATION_US].append(chunk)
+    segments = []
+    for segment_id, bucket in enumerate(sorted(grouped), 1):
+        segment_chunks = sorted(grouped[bucket], key=lambda chunk: (chunk.dts, chunk.track_id))
+        start = min(chunk.dts for chunk in segment_chunks)
+        end = max(max(chunk.pts, chunk.dts) + chunk.duration for chunk in segment_chunks)
+        duration = max(0, end - start)
+        if duration > MAX_U32:
+            raise VXMError("A generated segment exceeds the VXM 1.0 segment-index duration limit")
+        segments.append(Segment(segment_id, start, duration, segment_chunks))
+    return segments
 
 
 def _load_av():
@@ -193,19 +250,21 @@ def _convert_mp4_to_vxm(source, destination):
                 minimum_timestamp = min(pts, dts) if minimum_timestamp is None else min(minimum_timestamp, pts, dts)
                 maximum_timestamp = max(maximum_timestamp, pts + duration, dts + duration)
                 track = tracks[track_id - 1]
+                payload = bytes(packet)
+                if track.track_type == TRACK_VIDEO:
+                    payload = _normalize_nal_packet(payload, track.codec_id, track.codec_config)
                 flags = CHUNK_FLAG_KEYFRAME if track.track_type == TRACK_VIDEO and packet.is_keyframe else 0
-                records.append((track_id, track.track_type, pts, dts, duration, bytes(packet), flags))
+                records.append((track_id, track.track_type, pts, dts, duration, payload, flags))
             if not records:
                 raise VXMError("The input file contains no media packets")
             offset = -minimum_timestamp if minimum_timestamp is not None and minimum_timestamp < 0 else 0
-            grouped = defaultdict(list)
+            chunks = []
             for track_id, track_type, pts, dts, duration, payload, flags in records:
                 pts += offset
                 dts += offset
                 if len(payload) > MAX_U32:
                     raise VXMError("A media packet exceeds the VXM 1.0 maximum packet size")
-                bucket = dts // SEGMENT_DURATION_US
-                grouped[bucket].append(Chunk(
+                chunks.append(Chunk(
                     track_id,
                     TYPE_TO_CHUNK[track_type],
                     pts,
@@ -214,15 +273,7 @@ def _convert_mp4_to_vxm(source, destination):
                     payload,
                     flags,
                 ))
-            segments = []
-            for segment_id, bucket in enumerate(sorted(grouped), 1):
-                chunks = sorted(grouped[bucket], key=lambda chunk: (chunk.dts, chunk.track_id))
-                start = min(chunk.dts for chunk in chunks)
-                end = max(max(chunk.pts, chunk.dts) + chunk.duration for chunk in chunks)
-                segment_duration = max(0, end - start)
-                if segment_duration > MAX_U32:
-                    raise VXMError("A generated segment exceeds the VXM 1.0 segment-index duration limit")
-                segments.append(Segment(segment_id, start, segment_duration, chunks))
+            segments = _segment_media(chunks)
             segment_by_track = defaultdict(list)
             for segment in segments:
                 for track_id in {chunk.track_id for chunk in segment.chunks}:
@@ -317,7 +368,11 @@ def _convert_vxm_to_mp4(source, destination):
                     packets.append((chunk.dts, chunk.track_id, chunk))
             packets.sort(key=lambda item: (item[0], item[1]))
             for _, track_id, chunk in packets:
-                packet = av.Packet(chunk.payload)
+                track = next(item for item in media.tracks if item.track_id == track_id)
+                payload = chunk.payload
+                if track.track_type == TRACK_VIDEO:
+                    payload = _denormalize_nal_packet(payload, track.codec_id, track.codec_config)
+                packet = av.Packet(payload)
                 packet.pts = chunk.pts
                 packet.dts = chunk.dts
                 packet.duration = chunk.duration
