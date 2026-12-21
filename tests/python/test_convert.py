@@ -50,5 +50,91 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual([segment.start_timestamp for segment in segments], [0, 10_000_000, 20_000_000])
 
 
+    def test_ffmpeg_roundtrip_preserves_packets_and_codec_configuration(self):
+        import json
+        import shutil
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        from vxm.convert import convert_media
+
+        ffmpeg = shutil.which("ffmpeg")
+        ffprobe = shutil.which("ffprobe")
+        if not ffmpeg or not ffprobe:
+            self.skipTest("FFmpeg and FFprobe are required for the round-trip test")
+
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.mp4"
+            container = Path(directory) / "source.vxm"
+            output = Path(directory) / "roundtrip.mp4"
+            generated = subprocess.run(
+                [
+                    ffmpeg,
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=160x90:rate=15",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=1000:sample_rate=48000",
+                    "-t",
+                    "1",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-preset",
+                    "ultrafast",
+                    "-g",
+                    "15",
+                    "-c:a",
+                    "libopus",
+                    "-b:a",
+                    "64k",
+                    str(source),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            if generated.returncode:
+                self.skipTest(generated.stderr.strip() or "FFmpeg lacks the codecs required by the round-trip test")
+
+            convert_media(source, container)
+            convert_media(container, output)
+
+            def probe(path):
+                result = subprocess.run(
+                    [
+                        ffprobe,
+                        "-v",
+                        "error",
+                        "-count_packets",
+                        "-show_entries",
+                        "stream=codec_name,extradata_size,nb_read_packets",
+                        "-of",
+                        "json",
+                        str(path),
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return json.loads(result.stdout)["streams"]
+
+            original_streams = probe(source)
+            output_streams = probe(output)
+            self.assertEqual(len(original_streams), len(output_streams))
+            for original, restored in zip(original_streams, output_streams):
+                self.assertEqual(original["codec_name"], restored["codec_name"])
+                self.assertEqual(original.get("extradata_size"), restored.get("extradata_size"))
+                self.assertEqual(original["nb_read_packets"], restored["nb_read_packets"])
+
+
 if __name__ == "__main__":
     unittest.main()
