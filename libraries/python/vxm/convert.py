@@ -176,7 +176,7 @@ def _stream_description(stream):
     extradata = context.extradata or b""
     if track_type in (TRACK_VIDEO, TRACK_AUDIO) and not extradata:
         raise VXMError(f"Stream {stream.index} has no codec configuration; safe stream-copy conversion is not possible")
-    channels = getattr(context, "channels", 0) or 0
+    channels = getattr(context, "channels", 0) or getattr(getattr(context, "layout", None), "nb_channels", 0) or 0
     return Track(
         track_id=stream.index + 1,
         track_type=track_type,
@@ -217,6 +217,7 @@ def _convert_mp4_to_vxm(source, destination):
             tracks = [_stream_description(stream) for stream in input_streams]
             stream_by_id = {track.track_id: stream for track, stream in zip(tracks, input_streams)}
             track_time_bases = {}
+            track_frame_rates = {}
             track_tags = {}
             for track in tracks:
                 stream = stream_by_id[track.track_id]
@@ -224,6 +225,9 @@ def _convert_mp4_to_vxm(source, destination):
                 if time_base is None:
                     raise VXMError(f"Input stream {stream.index} has no time base")
                 track_time_bases[str(track.track_id)] = [time_base.numerator, time_base.denominator]
+                frame_rate = getattr(stream, "average_rate", None) if track.track_type == TRACK_VIDEO else None
+                if frame_rate:
+                    track_frame_rates[str(track.track_id)] = [frame_rate.numerator, frame_rate.denominator]
                 track_tags[str(track.track_id)] = _metadata_text(stream.metadata)
             records = []
             minimum_timestamp = None
@@ -287,6 +291,7 @@ def _convert_mp4_to_vxm(source, destination):
             metadata = {
                 "format": format_metadata,
                 "track_time_bases": track_time_bases,
+                "track_frame_rates": track_frame_rates,
                 "track_metadata": track_tags,
                 "conversion": {
                     "source_format": "mp4",
@@ -298,9 +303,11 @@ def _convert_mp4_to_vxm(source, destination):
             media = VXMFile(duration, metadata, tracks, segments)
         write_vxm(temporary, media)
         os.replace(temporary, destination)
-    except Exception:
+    except Exception as exc:
         temporary.unlink(missing_ok=True)
-        raise
+        if isinstance(exc, VXMError):
+            raise
+        raise VXMError(f"MP4 to VXM conversion failed: {exc}") from exc
     return destination
 
 
@@ -315,7 +322,7 @@ def _convert_vxm_to_mp4(source, destination):
         with av.open(str(temporary), mode="w", format="mp4") as output_container:
             output_container.metadata.update(_metadata_text(media.metadata.get("format", {})))
             output_streams = {}
-            track_time_bases = media.metadata.get("track_time_bases", {})
+            track_frame_rates = media.metadata.get("track_frame_rates", {})
             track_metadata = media.metadata.get("track_metadata", {})
             for track in media.tracks:
                 codec_name = ID_TO_CODEC.get(track.codec_id)
@@ -331,7 +338,11 @@ def _convert_vxm_to_mp4(source, destination):
                 }[codec_name]
                 if track.track_type != expected_type:
                     raise VXMError(f"Codec and track type do not match on VXM track {track.track_id}")
-                rate = track.sample_rate if track.track_type == TRACK_AUDIO and track.sample_rate else 25
+                if track.track_type == TRACK_AUDIO:
+                    rate = track.sample_rate or 48000
+                else:
+                    saved_rate = track_frame_rates.get(str(track.track_id), [25, 1])
+                    rate = Fraction(int(saved_rate[0]), int(saved_rate[1]))
                 try:
                     output_stream = output_container.add_stream(codec_name, rate=rate)
                 except Exception as exc:
@@ -343,6 +354,10 @@ def _convert_vxm_to_mp4(source, destination):
                     context.height = track.height
                 if track.sample_rate:
                     context.sample_rate = track.sample_rate
+                if track.track_type == TRACK_AUDIO and track.channels:
+                    layouts = {1: "mono", 2: "stereo", 3: "2.1", 4: "4.0", 5: "5.0", 6: "5.1", 7: "6.1", 8: "7.1"}
+                    if track.channels in layouts:
+                        context.layout = layouts[track.channels]
                 if track.bitrate:
                     context.bit_rate = track.bitrate
                 if track.codec_config:
@@ -376,13 +391,16 @@ def _convert_vxm_to_mp4(source, destination):
                 packet.pts = chunk.pts
                 packet.dts = chunk.dts
                 packet.duration = chunk.duration
+                packet.is_keyframe = bool(chunk.flags & CHUNK_FLAG_KEYFRAME)
                 packet.time_base = Fraction(1, MICROSECONDS)
                 packet.stream = output_streams[track_id]
                 output_container.mux(packet)
         os.replace(temporary, destination)
-    except Exception:
+    except Exception as exc:
         temporary.unlink(missing_ok=True)
-        raise
+        if isinstance(exc, VXMError):
+            raise
+        raise VXMError(f"VXM to MP4 conversion failed: {exc}") from exc
     return destination
 
 
