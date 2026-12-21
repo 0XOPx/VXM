@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.16)
+project(vxm_cpp LANGUAGES CXX)
+add_library(vxm STATIC src/vxm.cpp)
+target_include_directories(vxm PUBLIC include)
+target_compile_features(vxm PUBLIC cxx_std_20)
