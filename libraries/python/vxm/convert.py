@@ -150,6 +150,12 @@ def _to_microseconds(value, time_base):
     return round(Fraction(value) * Fraction(time_base) * MICROSECONDS)
 
 
+def _from_microseconds(value, time_base):
+    if time_base is None:
+        raise VXMError("An output stream has no time base")
+    return round(Fraction(value, MICROSECONDS) / Fraction(time_base))
+
+
 def _metadata_text(values):
     return {str(key): str(value) for key, value in dict(values or {}).items()}
 
@@ -375,6 +381,7 @@ def _convert_vxm_to_mp4(source, destination):
                     output_stream.metadata["title"] = track.name
                 output_stream.time_base = Fraction(1, MICROSECONDS)
                 output_streams[track.track_id] = output_stream
+            output_container.start_encoding()
             packets = []
             for segment in media.segments:
                 for chunk in segment.chunks:
@@ -390,14 +397,40 @@ def _convert_vxm_to_mp4(source, destination):
                 payload = chunk.payload
                 if track.track_type == TRACK_VIDEO:
                     payload = _denormalize_nal_packet(payload, track.codec_id, track.codec_config)
+                output_stream = output_streams[track_id]
+                output_time_base = output_stream.time_base
                 packet = av.Packet(payload)
-                packet.pts = chunk.pts
-                packet.dts = chunk.dts
-                packet.duration = chunk.duration
+                packet.pts = _from_microseconds(chunk.pts, output_time_base)
+                packet.dts = _from_microseconds(chunk.dts, output_time_base)
+                packet.duration = _from_microseconds(chunk.duration, output_time_base)
                 packet.is_keyframe = bool(chunk.flags & CHUNK_FLAG_KEYFRAME)
-                packet.time_base = Fraction(1, MICROSECONDS)
-                packet.stream = output_streams[track_id]
+                packet.time_base = output_time_base
+                packet.stream = output_stream
                 output_container.mux(packet)
+        expected_packet_counts = defaultdict(int)
+        for track in media.tracks:
+            expected_packet_counts[track.track_id] = sum(
+                1
+                for segment in media.segments
+                for chunk in segment.chunks
+                if chunk.track_id == track.track_id
+            )
+        with av.open(str(temporary), mode="r") as verification_container:
+            actual_packet_counts = defaultdict(int)
+            output_track_ids = {
+                stream.index: track_id
+                for track_id, stream in output_streams.items()
+            }
+            for packet in verification_container.demux(*verification_container.streams):
+                if packet.size > 0 and packet.stream.index in output_track_ids:
+                    actual_packet_counts[output_track_ids[packet.stream.index]] += 1
+        for track_id, expected_count in expected_packet_counts.items():
+            actual_count = actual_packet_counts[track_id]
+            if actual_count != expected_count:
+                raise VXMError(
+                    f"MP4 mux verification failed for track {track_id}: "
+                    f"expected {expected_count} packets, found {actual_count}"
+                )
         os.replace(temporary, destination)
     except Exception as exc:
         temporary.unlink(missing_ok=True)
