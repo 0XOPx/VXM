@@ -400,35 +400,36 @@ def _convert_vxm_to_mp4(source, destination):
                     output_stream.time_base = Fraction(1, MICROSECONDS)
                     output_streams[track.track_id] = output_stream
 
-            output_stream_indices = {
-                track_id: stream.index
-                for track_id, stream in output_streams.items()
-            }
-            packets = []
-            for segment in media.segments:
-                for chunk in segment.chunks:
-                    if chunk.track_id not in output_streams:
-                        raise VXMError(f"VXM chunk references unknown track {chunk.track_id}")
-                    track = next(item for item in media.tracks if item.track_id == chunk.track_id)
-                    if chunk.chunk_type != TYPE_TO_CHUNK[track.track_type]:
-                        raise VXMError(f"VXM chunk type does not match track {chunk.track_id}")
-                    packets.append((chunk.dts, chunk.track_id, chunk))
-            packets.sort(key=lambda item: (item[0], item[1]))
-            for _, track_id, chunk in packets:
-                track = next(item for item in media.tracks if item.track_id == track_id)
-                payload = chunk.payload
-                if track.track_type == TRACK_VIDEO:
-                    payload = _denormalize_nal_packet(payload, track.codec_id, track.codec_config)
-                output_stream = output_streams[track_id]
-                output_time_base = output_stream.time_base
-                packet = av.Packet(payload)
-                packet.pts = _from_microseconds(chunk.pts, output_time_base)
-                packet.dts = _from_microseconds(chunk.dts, output_time_base)
-                packet.duration = _from_microseconds(chunk.duration, output_time_base)
-                packet.is_keyframe = bool(chunk.flags & CHUNK_FLAG_KEYFRAME)
-                packet.time_base = output_time_base
-                packet.stream = output_stream
-                output_container.mux(packet)
+                output_container.start_encoding()
+                output_stream_indices = {
+                    track_id: stream.index
+                    for track_id, stream in output_streams.items()
+                }
+                packets = []
+                for segment in media.segments:
+                    for chunk in segment.chunks:
+                        if chunk.track_id not in output_streams:
+                            raise VXMError(f"VXM chunk references unknown track {chunk.track_id}")
+                        track = next(item for item in media.tracks if item.track_id == chunk.track_id)
+                        if chunk.chunk_type != TYPE_TO_CHUNK[track.track_type]:
+                            raise VXMError(f"VXM chunk type does not match track {chunk.track_id}")
+                        packets.append((chunk.dts, chunk.track_id, chunk))
+                packets.sort(key=lambda item: (item[0], item[1]))
+                for _, track_id, chunk in packets:
+                    track = next(item for item in media.tracks if item.track_id == track_id)
+                    payload = chunk.payload
+                    if track.track_type == TRACK_VIDEO:
+                        payload = _denormalize_nal_packet(payload, track.codec_id, track.codec_config)
+                    output_stream = output_streams[track_id]
+                    output_time_base = output_stream.time_base
+                    packet = av.Packet(payload)
+                    packet.pts = _from_microseconds(chunk.pts, output_time_base)
+                    packet.dts = _from_microseconds(chunk.dts, output_time_base)
+                    packet.duration = _from_microseconds(chunk.duration, output_time_base)
+                    packet.is_keyframe = bool(chunk.flags & CHUNK_FLAG_KEYFRAME)
+                    packet.time_base = output_time_base
+                    packet.stream = output_stream
+                    output_container.mux(packet)
         expected_packet_counts = defaultdict(int)
         for track in media.tracks:
             expected_packet_counts[track.track_id] = sum(
