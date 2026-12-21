@@ -11,7 +11,7 @@ dependencies = []
 
 [project.optional-dependencies]
 player = ["pygame>=2.5.0"]
-conversion = ["av>=14.0.0"]
+conversion = ["av>=16.0.0"]
 
 [project.scripts]
 vxm-info = "vxm.cli:info_main"
