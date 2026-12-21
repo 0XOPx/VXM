@@ -177,14 +177,17 @@ def _stream_description(stream):
     if track_type in (TRACK_VIDEO, TRACK_AUDIO) and not extradata:
         raise VXMError(f"Stream {stream.index} has no codec configuration; safe stream-copy conversion is not possible")
     channels = getattr(context, "channels", 0) or getattr(getattr(context, "layout", None), "nb_channels", 0) or 0
+    width = int(getattr(context, "width", 0) or 0) if track_type == TRACK_VIDEO else 0
+    height = int(getattr(context, "height", 0) or 0) if track_type == TRACK_VIDEO else 0
+    sample_rate = int(getattr(context, "sample_rate", 0) or 0) if track_type == TRACK_AUDIO else 0
     return Track(
         track_id=stream.index + 1,
         track_type=track_type,
         codec_id=CODEC_TO_ID[codec_name],
         bitrate=int(context.bit_rate or 0),
-        width=int(context.width or 0),
-        height=int(context.height or 0),
-        sample_rate=int(context.sample_rate or 0),
+        width=width,
+        height=height,
+        sample_rate=sample_rate,
         channels=int(channels),
         language=str(stream.metadata.get("language", "und")),
         name=str(stream.metadata.get("title", "")),
