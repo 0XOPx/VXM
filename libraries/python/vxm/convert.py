@@ -371,174 +371,101 @@ def _convert_mp4_to_vxm(source, destination):
 
 
 def _convert_vxm_to_mp4(source, destination):
-    av = _load_av()
+    from .matroska import write_matroska
+
     source = Path(source)
     media = read_vxm(source)
-    track_frame_rates = media.metadata.get("track_frame_rates", {})
-    track_metadata = media.metadata.get("track_metadata", {})
     if media.metadata.get("chapters") or media.metadata.get("attachments") or media.metadata.get("cover"):
         raise VXMError("This VXM file contains chapters, attachments, or cover data that the current MP4 exporter cannot represent without loss")
     destination, temporary = _atomic_destination(destination)
+    intermediate = None
     try:
-        template_buffer = io.BytesIO()
-        with av.open(template_buffer, mode="w", format="mp4") as template_container:
-            template_streams_by_track = {}
-            for track in media.tracks:
-                codec_name = ID_TO_CODEC.get(track.codec_id)
-                if codec_name is None:
-                    raise VXMError(f"Unsupported VXM codec ID 0x{track.codec_id:04X} on track {track.track_id}")
-                expected_type = {
-                    "h264": TRACK_VIDEO,
-                    "hevc": TRACK_VIDEO,
-                    "vvc": TRACK_VIDEO,
-                    "aac": TRACK_AUDIO,
-                    "opus": TRACK_AUDIO,
-                    "webvtt": TRACK_SUBTITLE,
-                }[codec_name]
-                if track.track_type != expected_type:
-                    raise VXMError(f"Codec and track type do not match on VXM track {track.track_id}")
-                if track.track_type == TRACK_AUDIO:
-                    rate = track.sample_rate or 48000
-                else:
-                    saved_rate = track_frame_rates.get(str(track.track_id), [25, 1])
-                    rate = Fraction(int(saved_rate[0]), int(saved_rate[1]))
-                try:
-                    template_stream = template_container.add_stream(codec_name, rate=rate)
-                except Exception as exc:
-                    raise VXMError(f"The installed FFmpeg build cannot create an MP4 template for codec '{codec_name}': {exc}") from exc
-                context = template_stream.codec_context
-                if track.width:
-                    context.width = track.width
-                if track.height:
-                    context.height = track.height
-                if track.sample_rate:
-                    context.sample_rate = track.sample_rate
-                if track.track_type == TRACK_AUDIO and track.channels:
-                    layouts = {1: "mono", 2: "stereo", 3: "2.1", 4: "4.0", 5: "5.0", 6: "5.1", 7: "6.1", 8: "7.1"}
-                    if track.channels in layouts:
-                        context.layout = layouts[track.channels]
-                if track.bitrate:
-                    context.bit_rate = track.bitrate
-                if track.codec_config:
-                    context.extradata = track.codec_config
-                elif track.track_type != TRACK_SUBTITLE:
-                    raise VXMError(f"VXM track {track.track_id} has no codec configuration")
-                template_stream.time_base = Fraction(1, MICROSECONDS)
-                template_streams_by_track[track.track_id] = template_stream
-            template_container.start_encoding()
-            for track in media.tracks:
-                if track.codec_id == CODEC_AVC:
-                    template_stream = template_streams_by_track[track.track_id]
-                    template_stream.codec_context.extradata = track.codec_config
-                    template_stream._finalize_for_output()
-                    if bytes(template_stream.codec_context.extradata) != track.codec_config:
-                        raise VXMError(f"Could not restore the original AVC codec configuration on VXM track {track.track_id}")
-            template_seed_chunks = {}
-            for segment in media.segments:
-                for chunk in segment.chunks:
-                    if chunk.track_id not in template_seed_chunks:
-                        template_seed_chunks[chunk.track_id] = chunk
-            if len(template_seed_chunks) != len(media.tracks):
-                raise VXMError("Every VXM track must contain at least one packet to create an MP4 stream template")
-            for track in media.tracks:
-                chunk = template_seed_chunks[track.track_id]
-                payload = chunk.payload
-                if track.track_type == TRACK_VIDEO:
-                    payload = _denormalize_nal_packet(payload, track.codec_id, track.codec_config)
-                template_stream = template_streams_by_track[track.track_id]
-                template_time_base = template_stream.time_base
-                packet = av.Packet(payload)
-                packet.pts = _from_microseconds(chunk.pts, template_time_base)
-                packet.dts = _from_microseconds(chunk.dts, template_time_base)
-                packet.duration = _from_microseconds(chunk.duration, template_time_base)
-                packet.is_keyframe = bool(chunk.flags & CHUNK_FLAG_KEYFRAME)
-                packet.time_base = template_time_base
-                packet.stream = template_stream
-                template_container.mux(packet)
-        template_buffer.seek(0)
-        with av.open(template_buffer, mode="r") as template_input:
-            with av.open(str(temporary), mode="w", format="mp4") as output_container:
-                output_container.metadata.update(_metadata_text(media.metadata.get("format", {})))
-                output_streams = {}
-                template_streams = list(template_input.streams)
-                if len(template_streams) != len(media.tracks):
-                    raise VXMError("The generated MP4 stream templates do not match the VXM track count")
-                for track, template_stream in zip(media.tracks, template_streams):
-                    codec_name = ID_TO_CODEC[track.codec_id]
-                    if template_stream.codec_context.name != codec_name:
-                        raise VXMError(f"MP4 template codec mismatch on VXM track {track.track_id}")
-                    if track.track_type != TRACK_SUBTITLE and not template_stream.codec_context.extradata:
-                        raise VXMError(f"MP4 template lost codec configuration for VXM track {track.track_id}")
-                    if track.codec_id == CODEC_AVC and bytes(template_stream.codec_context.extradata) != track.codec_config:
-                        raise VXMError(
-                            f"MP4 template changed the AVC codec configuration on VXM track {track.track_id}: "
-                            f"expected {len(track.codec_config)} bytes, got {len(template_stream.codec_context.extradata)}"
-                        )
-                    try:
-                        output_stream = output_container.add_stream_from_template(template_stream)
-                    except Exception as exc:
-                        raise VXMError(f"Could not clone the MP4 stream template for VXM track {track.track_id}: {exc}") from exc
-                    tags = track_metadata.get(str(track.track_id), {})
-                    output_stream.metadata.update(_metadata_text(tags))
-                    if track.language and track.language != "und":
-                        output_stream.metadata["language"] = track.language
-                    if track.name:
-                        output_stream.metadata["title"] = track.name
-                    output_stream.time_base = Fraction(1, MICROSECONDS)
-                    output_streams[track.track_id] = output_stream
-
-                output_container.start_encoding()
-                output_stream_indices = {
-                    track_id: stream.index
-                    for track_id, stream in output_streams.items()
-                }
-                packets = []
-                for segment in media.segments:
-                    for chunk in segment.chunks:
-                        if chunk.track_id not in output_streams:
-                            raise VXMError(f"VXM chunk references unknown track {chunk.track_id}")
-                        track = next(item for item in media.tracks if item.track_id == chunk.track_id)
-                        if chunk.chunk_type != TYPE_TO_CHUNK[track.track_type]:
-                            raise VXMError(f"VXM chunk type does not match track {chunk.track_id}")
-                        packets.append((chunk.dts, chunk.track_id, chunk))
-                packets.sort(key=lambda item: (item[0], item[1]))
-                for _, track_id, chunk in packets:
-                    track = next(item for item in media.tracks if item.track_id == track_id)
-                    payload = chunk.payload
-                    if track.track_type == TRACK_VIDEO:
-                        payload = _denormalize_nal_packet(payload, track.codec_id, track.codec_config)
-                    output_stream = output_streams[track_id]
-                    output_time_base = output_stream.time_base
-                    packet = av.Packet(payload)
-                    packet.pts = _from_microseconds(chunk.pts, output_time_base)
-                    packet.dts = _from_microseconds(chunk.dts, output_time_base)
-                    packet.duration = _from_microseconds(chunk.duration, output_time_base)
-                    packet.is_keyframe = bool(chunk.flags & CHUNK_FLAG_KEYFRAME)
-                    packet.time_base = output_time_base
-                    packet.stream = output_stream
-                    output_container.mux(packet)
-        expected_packet_counts = defaultdict(int)
-        for track in media.tracks:
-            expected_packet_counts[track.track_id] = sum(
+        _tool("ffmpeg")
+        ffprobe = _tool("ffprobe")
+        intermediate_handle = tempfile.NamedTemporaryFile(
+            prefix=f".{destination.stem}.",
+            suffix=".mkv",
+            dir=destination.parent,
+            delete=False,
+        )
+        intermediate_handle.close()
+        intermediate = Path(intermediate_handle.name)
+        write_matroska(intermediate, media)
+        command = [
+            _tool("ffmpeg"),
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-i",
+            str(intermediate),
+            "-map",
+            "0",
+            "-c",
+            "copy",
+            "-map_metadata",
+            "0",
+            "-movflags",
+            "+faststart",
+            "-video_track_timescale",
+            "1000000",
+            str(temporary),
+        ]
+        result = subprocess.run(command, capture_output=True, text=True)
+        if result.returncode:
+            detail = result.stderr.strip() or "FFmpeg failed to mux the intermediate Matroska file"
+            raise VXMError(detail)
+        probe = subprocess.run(
+            [
+                ffprobe,
+                "-v",
+                "error",
+                "-count_packets",
+                "-show_entries",
+                "stream=index,nb_read_packets,codec_name",
+                "-of",
+                "json",
+                str(temporary),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if probe.returncode:
+            raise VXMError(probe.stderr.strip() or "FFprobe could not verify the generated MP4")
+        try:
+            streams = json.loads(probe.stdout).get("streams", [])
+        except json.JSONDecodeError as exc:
+            raise VXMError("FFprobe returned invalid verification data") from exc
+        if len(streams) != len(media.tracks):
+            raise VXMError(
+                f"MP4 mux verification failed: expected {len(media.tracks)} streams, found {len(streams)}"
+            )
+        expected_packet_counts = {
+            track.track_id: sum(
                 1
                 for segment in media.segments
                 for chunk in segment.chunks
                 if chunk.track_id == track.track_id
             )
-        with av.open(str(temporary), mode="r") as verification_container:
-            actual_packet_counts = defaultdict(int)
-            output_track_ids = {
-                stream_index: track_id
-                for track_id, stream_index in output_stream_indices.items()
-            }
-            for packet in verification_container.demux(*verification_container.streams):
-                if packet.size > 0 and packet.stream.index in output_track_ids:
-                    actual_packet_counts[output_track_ids[packet.stream.index]] += 1
-        for track_id, expected_count in expected_packet_counts.items():
-            actual_count = actual_packet_counts[track_id]
+            for track in media.tracks
+        }
+        for index, track in enumerate(media.tracks):
+            stream = streams[index]
+            expected_codec = ID_TO_CODEC[track.codec_id]
+            actual_codec = stream.get("codec_name")
+            if actual_codec != expected_codec:
+                raise VXMError(
+                    f"MP4 mux verification failed for track {track.track_id}: "
+                    f"expected codec {expected_codec}, found {actual_codec}"
+                )
+            try:
+                actual_count = int(stream.get("nb_read_packets", 0))
+            except (TypeError, ValueError):
+                actual_count = 0
+            expected_count = expected_packet_counts[track.track_id]
             if actual_count != expected_count:
                 raise VXMError(
-                    f"MP4 mux verification failed for track {track_id}: "
+                    f"MP4 mux verification failed for track {track.track_id}: "
                     f"expected {expected_count} packets, found {actual_count}"
                 )
         os.replace(temporary, destination)
@@ -547,8 +474,10 @@ def _convert_vxm_to_mp4(source, destination):
         if isinstance(exc, VXMError):
             raise
         raise VXMError(f"VXM to MP4 conversion failed: {exc}") from exc
+    finally:
+        if intermediate is not None:
+            intermediate.unlink(missing_ok=True)
     return destination
-
 
 def convert_media(source, destination, transcode=False):
     source = Path(source)
