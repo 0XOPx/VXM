@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.16)
+project(vxm_c C)
+add_library(vxm STATIC src/vxm.c)
+target_include_directories(vxm PUBLIC include)
+target_compile_features(vxm PUBLIC c_std_17)
