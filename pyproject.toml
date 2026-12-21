@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vxm-media"
+version = "0.1.0"
+description = "VXM media container library and tools"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+player = ["pygame>=2.5.0"]
+
+[project.scripts]
+vxm-info = "vxm.cli:info_main"
+vxm-validate = "vxm.cli:validate_main"
+vxm-convert = "vxm.convert:main"
+vxm-player = "vxm_player.app:main"
+
+[tool.setuptools]
+package-dir = {"" = "libraries/python"}
+
+[tool.setuptools.packages.find]
+where = ["libraries/python"]
