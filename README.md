@@ -50,7 +50,7 @@ vxm-convert input.mp4 output.vxm
 vxm-convert input.vxm output.mp4
 ```
 
-The initial converter supports AVC/H.264, HEVC/H.265, VVC/H.266 when the installed FFmpeg build supports it, AAC, Opus, and WebVTT. Unsupported codecs, stream types, attachments, and metadata that cannot be represented are reported as errors instead of being silently discarded. MP4 subtitle support depends on the selected muxer's WebVTT support.
+The initial converter supports AVC/H.264, HEVC/H.265, AAC, Opus, and WebVTT where the installed FFmpeg build supports the required demuxer and muxer. VVC/H.266, other codecs, unsupported stream types, attachments, and metadata that cannot be represented are rejected rather than silently discarded. MP4 subtitle support depends on the selected muxer's WebVTT support.
 
 ## Status
 
