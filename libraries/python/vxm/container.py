@@ -11,8 +11,8 @@ TRACK_HEADER = struct.Struct("<4sIII")
 TRACK_ENTRY_SIZE = 80
 SEGMENT_INDEX_HEADER = struct.Struct("<4sIII")
 SEGMENT_INDEX_ENTRY = struct.Struct("<IIQQQII")
-SEGMENT_HEADER = struct.Struct("<4sIQQIII")
-CHUNK_HEADER = struct.Struct("<4sIHHQQIIII")
+SEGMENT_HEADER = struct.Struct("<4sIQQII")
+CHUNK_HEADER = struct.Struct("<4sIHHQQIII")
 
 
 def _counts(tracks):
@@ -37,8 +37,7 @@ def write_vxm(path, media):
         raise VXMFormatError("Track IDs must be unique nonzero uint32 values")
     output = bytearray(HEADER_SIZE)
     metadata_offset = len(output)
-    metadata = dict(media.metadata)
-    metadata_bytes = json.dumps(metadata, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    metadata_bytes = json.dumps(dict(media.metadata), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     output += struct.pack("<4sQ", METADATA_MAGIC, len(metadata_bytes)) + metadata_bytes
     track_offset = len(output)
     output += TRACK_HEADER.pack(TRACK_TABLE_MAGIC, len(media.tracks), TRACK_ENTRY_SIZE, 0)
@@ -46,10 +45,9 @@ def write_vxm(path, media):
     for track in media.tracks:
         pos = len(output)
         entry = bytearray(TRACK_ENTRY_SIZE)
-        struct.pack_into("<IHHIIQII IIHHI", entry, 0,
-            track.track_id, track.track_type, track.codec_id, track.flags,
-            track.bitrate, 0, 0, track.first_segment_id, track.last_segment_id,
-            track.width, track.height, track.sample_rate, track.channels)
+        struct.pack_into("<IHHII", entry, 0, track.track_id, track.track_type, track.codec_id, track.flags, track.bitrate)
+        struct.pack_into("<II", entry, 0x1C, track.first_segment_id, track.last_segment_id)
+        struct.pack_into("<HHIH", entry, 0x24, track.width, track.height, track.sample_rate, track.channels)
         entries.append((pos, track))
         output += entry
     for pos, track in entries:
@@ -75,21 +73,20 @@ def write_vxm(path, media):
     index_entries = []
     for segment in media.segments:
         segment_offset = len(output)
-        output += SEGMENT_HEADER.pack(SEGMENT_MAGIC, segment.segment_id, segment.start_timestamp, segment.duration, len(segment.chunks), segment.flags, 0)
+        output += SEGMENT_HEADER.pack(SEGMENT_MAGIC, segment.segment_id, segment.start_timestamp, segment.duration, len(segment.chunks), segment.flags)
         chunks = sorted(segment.chunks, key=lambda c: (c.dts, c.track_id))
         for chunk in chunks:
             if chunk.track_id not in ids:
                 raise VXMFormatError("Chunk references an unknown track")
-            output += CHUNK_HEADER.pack(CHUNK_MAGIC, chunk.track_id, chunk.chunk_type, chunk.flags, chunk.pts, chunk.dts, chunk.duration, len(chunk.payload), 0, 0)
+            output += CHUNK_HEADER.pack(CHUNK_MAGIC, chunk.track_id, chunk.chunk_type, chunk.flags, chunk.pts, chunk.dts, chunk.duration, len(chunk.payload), 0)
             output += chunk.payload
         index_entries.append((segment.segment_id, segment.flags, segment_offset, len(output) - segment_offset, segment.start_timestamp, segment.duration, len(chunks)))
     for i, entry in enumerate(index_entries):
         SEGMENT_INDEX_ENTRY.pack_into(output, index_entries_offset + i * SEGMENT_INDEX_ENTRY.size, *entry)
     total, videos, audios, subtitles = _counts(media.tracks)
-    flags = (2 if subtitles else 0) | (4 if metadata.get("chapters") else 0) | (8 if metadata.get("attachments") else 0)
+    flags = (2 if subtitles else 0) | (4 if media.metadata.get("chapters") else 0) | (8 if media.metadata.get("attachments") else 0)
     HEADER.pack_into(output, 0, MAGIC, MAJOR_VERSION, MINOR_VERSION, HEADER_SIZE, flags, len(output), media.duration, total, videos, audios, subtitles, metadata_offset, track_offset, index_offset, 0)
-    checksum = crc32(output[:HEADER_SIZE])
-    struct.pack_into("<I", output, 72, checksum)
+    struct.pack_into("<I", output, 72, crc32(output[:HEADER_SIZE]))
     Path(path).write_bytes(output)
 
 
@@ -162,7 +159,7 @@ def read_vxm(path):
     for i in range(segment_count):
         sid, sflags, soff, ssize, start, segdur, chunk_count = SEGMENT_INDEX_ENTRY.unpack_from(data, index_offset + 16 + i * index_entry_size)
         _check_range(data, soff, ssize)
-        smagic, actual_sid, actual_start, actual_duration, actual_count, actual_flags, reserved = SEGMENT_HEADER.unpack_from(data, soff)
+        smagic, actual_sid, actual_start, actual_duration, actual_count, actual_flags = SEGMENT_HEADER.unpack_from(data, soff)
         if smagic != SEGMENT_MAGIC or sid != actual_sid or chunk_count != actual_count or start != actual_start or segdur != actual_duration:
             raise VXMFormatError("Segment index/header mismatch")
         cursor = soff + SEGMENT_HEADER.size
@@ -170,7 +167,7 @@ def read_vxm(path):
         chunks = []
         for _ in range(chunk_count):
             _check_range(data, cursor, CHUNK_HEADER.size)
-            cmagic, tid, ctype, cflags, pts, dts, cdur, payload_size, reserved1, reserved2 = CHUNK_HEADER.unpack_from(data, cursor)
+            cmagic, tid, ctype, cflags, pts, dts, cdur, payload_size, reserved = CHUNK_HEADER.unpack_from(data, cursor)
             if cmagic != CHUNK_MAGIC or tid not in track_ids:
                 raise VXMFormatError("Invalid chunk or unknown track ID")
             cursor += CHUNK_HEADER.size
