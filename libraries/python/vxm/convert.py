@@ -325,6 +325,8 @@ def _convert_vxm_to_mp4(source, destination):
     av = _load_av()
     source = Path(source)
     media = read_vxm(source)
+    track_frame_rates = media.metadata.get("track_frame_rates", {})
+    track_metadata = media.metadata.get("track_metadata", {})
     if media.metadata.get("chapters") or media.metadata.get("attachments") or media.metadata.get("cover"):
         raise VXMError("This VXM file contains chapters, attachments, or cover data that the current MP4 exporter cannot represent without loss")
     destination, temporary = _atomic_destination(destination)
