@@ -333,6 +333,7 @@ def _convert_vxm_to_mp4(source, destination):
     try:
         template_buffer = io.BytesIO()
         with av.open(template_buffer, mode="w", format="mp4") as template_container:
+            template_streams_by_track = {}
             for track in media.tracks:
                 codec_name = ID_TO_CODEC.get(track.codec_id)
                 if codec_name is None:
@@ -374,7 +375,30 @@ def _convert_vxm_to_mp4(source, destination):
                 elif track.track_type != TRACK_SUBTITLE:
                     raise VXMError(f"VXM track {track.track_id} has no codec configuration")
                 template_stream.time_base = Fraction(1, MICROSECONDS)
+                template_streams_by_track[track.track_id] = template_stream
             template_container.start_encoding()
+            template_seed_chunks = {}
+            for segment in media.segments:
+                for chunk in segment.chunks:
+                    if chunk.track_id not in template_seed_chunks:
+                        template_seed_chunks[chunk.track_id] = chunk
+            if len(template_seed_chunks) != len(media.tracks):
+                raise VXMError("Every VXM track must contain at least one packet to create an MP4 stream template")
+            for track in media.tracks:
+                chunk = template_seed_chunks[track.track_id]
+                payload = chunk.payload
+                if track.track_type == TRACK_VIDEO:
+                    payload = _denormalize_nal_packet(payload, track.codec_id, track.codec_config)
+                template_stream = template_streams_by_track[track.track_id]
+                template_time_base = template_stream.time_base
+                packet = av.Packet(payload)
+                packet.pts = _from_microseconds(chunk.pts, template_time_base)
+                packet.dts = _from_microseconds(chunk.dts, template_time_base)
+                packet.duration = _from_microseconds(chunk.duration, template_time_base)
+                packet.is_keyframe = bool(chunk.flags & CHUNK_FLAG_KEYFRAME)
+                packet.time_base = template_time_base
+                packet.stream = template_stream
+                template_container.mux(packet)
         template_buffer.seek(0)
         with av.open(template_buffer, mode="r") as template_input:
             with av.open(str(temporary), mode="w", format="mp4") as output_container:
