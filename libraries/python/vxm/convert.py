@@ -151,7 +151,7 @@ def _to_microseconds(value, time_base):
 
 
 def _from_microseconds(value, time_base):
-    if time_base is None:
+    if not time_base:
         raise VXMError("An output stream has no time base")
     return round(Fraction(value, MICROSECONDS) / Fraction(time_base))
 
