@@ -382,6 +382,10 @@ def _convert_vxm_to_mp4(source, destination):
                 output_stream.time_base = Fraction(1, MICROSECONDS)
                 output_streams[track.track_id] = output_stream
             output_container.start_encoding()
+            output_stream_indices = {
+                track_id: stream.index
+                for track_id, stream in output_streams.items()
+            }
             packets = []
             for segment in media.segments:
                 for chunk in segment.chunks:
@@ -418,8 +422,8 @@ def _convert_vxm_to_mp4(source, destination):
         with av.open(str(temporary), mode="r") as verification_container:
             actual_packet_counts = defaultdict(int)
             output_track_ids = {
-                stream.index: track_id
-                for track_id, stream in output_streams.items()
+                stream_index: track_id
+                for track_id, stream_index in output_stream_indices.items()
             }
             for packet in verification_container.demux(*verification_container.streams):
                 if packet.size > 0 and packet.stream.index in output_track_ids:
