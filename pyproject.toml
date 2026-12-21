@@ -10,7 +10,7 @@ requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
-player = ["pygame>=2.5.0"]
+player = ["av>=16.0.0"]
 conversion = ["av>=16.0.0"]
 
 [project.scripts]
