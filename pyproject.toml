@@ -19,7 +19,7 @@ vxm-convert = "vxm.convert:main"
 vxm-player = "vxm_player.app:main"
 
 [tool.setuptools]
-package-dir = {"" = "libraries/python"}
+package-dir = {"" = "libraries/python", "vxm_player" = "player/python/vxm_player"}
 
 [tool.setuptools.packages.find]
-where = ["libraries/python"]
+where = ["libraries/python", "player/python"]
